@@ -189,6 +189,10 @@ def get_shader_type(mat: bpy.types.Material) -> Optional[str]:  # noqa: PLR0911
     if {MTOON_SHADER_NODE} & node_names:
         return "mtoon" if {MTOON_TEXTURE_NODE} & node_names else "mtoonCol"
 
+    standard_shader_type = _detect_standard_shader(nodes)
+    if standard_shader_type:
+        return standard_shader_type
+
     # Pattern-based detection as last resort
     for shader_type, required_nodes in SHADER_TYPES.items():
         if required_nodes <= node_names:
@@ -420,6 +424,33 @@ def _find_output_node(
     for node in nodes:
         if "output" in node.name.lower():
             return node
+
+    return None
+
+
+def _has_image_texture_node(nodes: bpy.types.bpy_prop_collection) -> bool:
+    """Checks whether a node tree contains any valid image texture node."""
+    return any(_is_image_texture_node(node) for node in nodes)
+
+
+def _detect_standard_shader(
+    nodes: bpy.types.bpy_prop_collection,
+) -> Optional[str]:
+    """Detects standard Blender shaders without relying on node names."""
+    shader_type_by_node = {
+        "ShaderNodeBsdfPrincipled": "principled",
+        "ShaderNodeBsdfDiffuse": "diffuse",
+        "ShaderNodeEeveeSpecular": "specular",
+        "ShaderNodeEmission": "emission",
+    }
+
+    has_image_texture = _has_image_texture_node(nodes)
+    for node in nodes:
+        shader_type = shader_type_by_node.get(node.bl_idname)
+        if shader_type:
+            if has_image_texture:
+                return shader_type
+            return "{}Col".format(shader_type)
 
     return None
 
@@ -766,11 +797,22 @@ def _find_image_from_shader_type(
     node_name = SHADER_IMAGE_NODES[shader_type]
     node_tree = mat.node_tree
 
-    if node_name not in node_tree.nodes:
-        return None
+    if node_name in node_tree.nodes:
+        node = node_tree.nodes[node_name]
+    else:
+        image_nodes = [
+            node
+            for node in node_tree.nodes
+            if _is_image_texture_node(node)
+            and _is_connected_to_output(node, node_tree)
+        ]
+        node = image_nodes[0] if len(image_nodes) == 1 else None
 
-    node = node_tree.nodes[node_name]
-    if hasattr(node, "image") and _is_connected_to_output(node, node_tree):
+    if (
+        node
+        and hasattr(node, "image")
+        and _is_connected_to_output(node, node_tree)
+    ):
         return node.image
 
     return None
@@ -797,8 +839,8 @@ def _detect_group_shader(nodes: bpy.types.bpy_prop_collection) -> Optional[str]:
     if tree_name == "Group":
         return "xnalaraNewCol"
     elif tree_name == "MToon_unversioned":
-        return "vrm" if "Image Texture" in nodes else "vrmCol"
-    elif tree_name == "XPS Shader" and "Image Texture" in nodes:
+        return "vrm" if _has_image_texture_node(nodes) else "vrmCol"
+    elif tree_name == "XPS Shader" and _has_image_texture_node(nodes):
         return "xnalara"
 
     return None

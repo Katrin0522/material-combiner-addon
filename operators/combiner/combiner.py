@@ -170,21 +170,12 @@ class Combiner(bpy.types.Operator):
         if globs.is_blender_legacy:
             context.space_data.viewport_shade = "MATERIAL"
 
-        # Check if we're only dealing with duplicate materials
+        # Check material availability after duplicate detection.
         total_unique_mats = len(self.structure)
-        has_duplicates = any(
-            len(item["dup"]) > 0 for item in self.structure.values()
-        )
 
         # Validate material requirements
         if total_unique_mats == 0:
             return self._return_with_message("ERROR", "No materials selected")
-
-        if total_unique_mats == 1 and not has_duplicates:
-            return self._return_with_message(
-                "ERROR",
-                "Only one unique material selected - nothing to combine",
-            )
 
         if event is not None:
             context.window_manager.fileselect_add(self)

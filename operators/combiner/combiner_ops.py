@@ -999,9 +999,16 @@ def _configure_material_multi(  # noqa: PLR0915
         node_specular.location = x_offset, y_offset - y_spacing * 3
         node_specular.image.colorspace_settings.name = "Non-Color"
 
-        node_tree.links.new(
-            node_specular.outputs["Color"], node_bsdf.inputs["Specular Tint"]
+        specular_input = next(
+            (
+                node_bsdf.inputs[name]
+                for name in ("Specular Tint", "Specular IOR Level", "Specular")
+                if name in node_bsdf.inputs
+            ),
+            None,
         )
+        if specular_input:
+            node_tree.links.new(node_specular.outputs["Color"], specular_input)
 
     # Configure emission texture if exists
     if "emission" in textures:

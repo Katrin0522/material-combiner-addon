@@ -104,3 +104,4 @@ venv.bak/
 
 # Material Combiner Addon Specific
 material-combiner-addon_updater/
+material-combiner-addon-master_updater/material-combiner-addon-master_updater_status.json

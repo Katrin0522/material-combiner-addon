@@ -78,6 +78,13 @@ except ImportError:
 atlas_prefix = "Atlas_"
 atlas_texture_prefix = "texture_atlas_"
 atlas_material_prefix = "material_atlas_"
+DEBUG_PREFIX = "[SMC DEBUG]"
+
+
+def _debug(message: str) -> None:
+    scene = getattr(bpy.context, "scene", None)
+    if scene and getattr(scene, "smc_debug_logging", False):
+        print(f"{DEBUG_PREFIX} {message}")
 
 
 def validate_ob_data(
@@ -126,8 +133,33 @@ def get_data(data: Sequence[bpy.types.PropertyGroup]) -> SMCObData:
     """
     mats = defaultdict(dict)
     for item in data:
-        if item.type == CombineListTypes.MATERIAL and item.used:
-            mats[item.ob.name][item.mat] = item.layer
+        if item.type != CombineListTypes.MATERIAL:
+            continue
+
+        mat_name = item.mat.name if item.mat else "<missing material>"
+        ob_name = item.ob.name if item.ob else "<missing object>"
+        if not item.used:
+            _debug(
+                "Skipping material '{}' on object '{}': unchecked in combine list".format(
+                    mat_name, ob_name
+                )
+            )
+            continue
+
+        if not item.mat or not item.ob:
+            _debug(
+                "Skipping material entry on object '{}': missing object or material reference".format(
+                    ob_name
+                )
+            )
+            continue
+
+        mats[item.ob.name][item.mat] = item.layer
+        _debug(
+            "Selected material '{}' on object '{}' at layer {}".format(
+                item.mat.name, item.ob.name, item.layer
+            )
+        )
     return mats
 
 
@@ -147,12 +179,34 @@ def get_mats_uv(scn: Scene, data: SMCObData) -> MatsUV:
     mats_uv = defaultdict(lambda: defaultdict(list))
     for ob_n, item in data.items():
         ob = scn.objects[ob_n]
+        _debug(
+            "Collecting UVs for object '{}' with {} selected material(s)".format(
+                ob.name, len(item)
+            )
+        )
         for idx, polys in get_polys(ob).items():
             mat = ob.data.materials[idx]
             if mat not in item:
                 continue
             for poly in polys:
                 mats_uv[ob_n][mat].extend(align_uv(get_uv(ob, poly)))
+            _debug(
+                "Material '{}' on object '{}' uses slot {} with {} polygon(s), collected {} UV coordinate(s)".format(
+                    mat.name,
+                    ob.name,
+                    idx,
+                    len(polys),
+                    len(mats_uv[ob_n][mat]),
+                )
+            )
+
+        for mat in item:
+            if mat not in mats_uv[ob_n]:
+                _debug(
+                    "No UV polygons found for material '{}' on object '{}'; it will be removed from merge input".format(
+                        mat.name, ob.name
+                    )
+                )
     return mats_uv
 
 
@@ -168,6 +222,11 @@ def clear_empty_mats(scn: Scene, data: SMCObData, mats_uv: MatsUV) -> None:
         ob = scn.objects[ob_n]
         for mat in item:
             if mat not in mats_uv[ob_n]:
+                _debug(
+                    "Removing material '{}' from object '{}': selected material has no UV data/polygons".format(
+                        mat.name, ob.name
+                    )
+                )
                 _delete_material(ob, mat.name)
 
 
@@ -200,8 +259,20 @@ def get_duplicates(mats_uv: MatsUV) -> None:
     sorted_mat_list = sort_materials(mat_list)
     for mats in sorted_mat_list:
         root_mat = mats[0]
+        _debug(
+            "Duplicate group root '{}': {} material(s) [{}]".format(
+                root_mat.name,
+                len(mats),
+                ", ".join(mat.name for mat in mats),
+            )
+        )
         for mat in mats[1:]:
             mat.root_mat = root_mat
+            _debug(
+                "Material '{}' will merge as duplicate of root '{}'".format(
+                    mat.name, root_mat.name
+                )
+            )
 
 
 def get_structure(scn: Scene, data: SMCObData, mats_uv: MatsUV) -> Structure:
@@ -240,6 +311,11 @@ def get_structure(scn: Scene, data: SMCObData, mats_uv: MatsUV) -> Structure:
         ob = scn.objects[ob_n]
         for mat in item:
             if mat.name not in ob.data.materials:
+                _debug(
+                    "Skipping material '{}' on object '{}': material slot no longer exists after cleanup".format(
+                        mat.name, ob.name
+                    )
+                )
                 continue
             root_mat = mat.root_mat or mat
             if (
@@ -251,6 +327,14 @@ def get_structure(scn: Scene, data: SMCObData, mats_uv: MatsUV) -> Structure:
             if ob.name not in structure[root_mat]["ob"]:
                 structure[root_mat]["ob"].append(ob.name)
             structure[root_mat]["uv"].extend(mats_uv[ob_n][mat])
+            _debug(
+                "Added material '{}' on object '{}' to structure root '{}' with {} UV coordinate(s)".format(
+                    mat.name,
+                    ob.name,
+                    root_mat.name,
+                    len(mats_uv[ob_n][mat]),
+                )
+            )
 
             if scn.smc_include_extra_textures:
                 _set_extra_maps(structure[root_mat], root_mat)
@@ -290,7 +374,29 @@ def get_size(scn: Scene, data: Structure) -> Dict:
         else:
             item["gfx"]["size"] = (scn.smc_diffuse_size + scn.smc_gaps,) * 2
 
-    return OrderedDict(sorted(data.items(), key=_size_sorting, reverse=True))
+        _debug(
+            "Material '{}': size calculation image={}, image_size={}, packed={}, uv_size={}, smc_size={}, smc_diffuse={}, atlas_slot_size={}".format(
+                mat.name,
+                img.name if img else None,
+                tuple(img.size) if img else None,
+                packed_file is not None,
+                item["gfx"]["uv_size"],
+                bool(getattr(mat, "smc_size", False)),
+                bool(getattr(mat, "smc_diffuse", False)),
+                item["gfx"]["size"],
+            )
+        )
+
+    sorted_data = OrderedDict(sorted(data.items(), key=_size_sorting, reverse=True))
+    _debug(
+        "Material packing order: {}".format(
+            ", ".join(
+                "{}:{}".format(mat.name, item["gfx"]["size"])
+                for mat, item in sorted_data.items()
+            )
+        )
+    )
+    return sorted_data
 
 
 def _size_sorting(
@@ -470,6 +576,19 @@ def get_atlas(  # noqa: PLR0912
 
     for mat, item in data.items():
         _set_image_or_color(item, mat)
+        _debug(
+            "Material '{}': atlas paste input type={}, fit={}, slot_size={}, uv_size={}".format(
+                mat.name,
+                "color"
+                if isinstance(item["gfx"]["img_or_color"], tuple)
+                else "packed-image"
+                if item["gfx"]["img_or_color"]
+                else "missing",
+                item["gfx"].get("fit"),
+                item["gfx"].get("size"),
+                item["gfx"].get("uv_size"),
+            )
+        )
         _paste_gfx(
             scn, item, mat, item["gfx"]["img_or_color"], albedo_atlas, half_gaps
         )
@@ -554,6 +673,17 @@ def _set_image_or_color(item: StructureItem, mat: bpy.types.Material) -> None:
 
     if not item["gfx"]["img_or_color"]:
         item["gfx"]["img_or_color"] = get_diffuse(mat)
+        _debug(
+            "Material '{}': using diffuse color fallback {} for atlas graphics".format(
+                mat.name, item["gfx"]["img_or_color"]
+            )
+        )
+    else:
+        _debug(
+            "Material '{}': using packed image '{}' for atlas graphics".format(
+                mat.name, item["gfx"]["img_or_color"].id_data.name
+            )
+        )
 
 
 def _set_extra_maps(item: StructureItem, mat: bpy.types.Material) -> None:
@@ -587,14 +717,26 @@ def _paste_gfx(  # noqa: PLR0913
         half_gaps: Half the padding size between textures.
     """
     if not item["gfx"]["fit"]:
+        _debug(
+            "Material '{}': not pasted into atlas because packer did not assign fit".format(
+                mat.name
+            )
+        )
         return
+
+    paste_pos = (
+        int(item["gfx"]["fit"]["x"] + half_gaps),
+        int(item["gfx"]["fit"]["y"] + half_gaps),
+    )
+    _debug(
+        "Material '{}': pasting into atlas at {} with slot_size={} half_gaps={}".format(
+            mat.name, paste_pos, item["gfx"].get("size"), half_gaps
+        )
+    )
 
     atlas_img.paste(
         _get_gfx(scn, mat, item, img_or_color),
-        (
-            int(item["gfx"]["fit"]["x"] + half_gaps),
-            int(item["gfx"]["fit"]["y"] + half_gaps),
-        ),
+        paste_pos,
     )
 
 
@@ -624,23 +766,81 @@ def _get_gfx(
     )
 
     if not img_or_color:
+        _debug(
+            "Material '{}': atlas graphics missing, creating nearly-transparent fallback image size {}".format(
+                mat.name, size
+            )
+        )
         return Image.new("RGBA", size, (1, 1, 1, 1))
 
     if isinstance(img_or_color, tuple):
+        _debug(
+            "Material '{}': creating solid-color atlas graphics color={} size={}".format(
+                mat.name, img_or_color, size
+            )
+        )
         return Image.new("RGBA", size, img_or_color)
 
     img = Image.open(io.BytesIO(img_or_color.data)).convert("RGBA")
-    if img.size != size:
-        img.resize(size, resampling)
+    original_size = img.size
+    should_tile_uv = max(item["gfx"]["uv_size"], default=0) > 1
+    if should_tile_uv:
+        tile_size = _get_uv_tile_size(item, size)
+        if img.size != tile_size:
+            _debug(
+                "Material '{}': resizing one UV tile from {} to {} before tiling into {}".format(
+                    mat.name, original_size, tile_size, size
+                )
+            )
+            img = img.resize(tile_size, resampling)
+    elif img.size != size:
+        _debug(
+            "Material '{}': resizing atlas graphics from {} to {}".format(
+                mat.name, original_size, size
+            )
+        )
+        img = img.resize(size, resampling)
     if mat.smc_size:
+        _debug(
+            "Material '{}': applying manual thumbnail limit {}x{}".format(
+                mat.name, mat.smc_size_width, mat.smc_size_height
+            )
+        )
         img.thumbnail((mat.smc_size_width, mat.smc_size_height), resampling)
-    if max(item["gfx"]["uv_size"], default=0) > 1:
+    if should_tile_uv:
+        _debug(
+            "Material '{}': expanding image for UV tiling uv_size={} target_size={}".format(
+                mat.name, item["gfx"]["uv_size"], size
+            )
+        )
         img = _get_uv_image(item, img, size)
     if mat.smc_diffuse:
+        _debug(
+            "Material '{}': multiplying atlas graphics by diffuse color {}".format(
+                mat.name, get_diffuse(mat)
+            )
+        )
         diffuse_img = Image.new(img.mode, size, get_diffuse(mat))
         img = ImageChops.multiply(img, diffuse_img)
 
+    _debug(
+        "Material '{}': final atlas graphics size {}".format(
+            mat.name, img.size
+        )
+    )
+
     return img
+
+
+def _get_uv_tile_size(
+    item: StructureItem, total_size: Tuple[int, int]
+) -> Tuple[int, int]:
+    """Calculate one repeated tile size for materials with UVs beyond 0-1."""
+    uv_width, uv_height = (max(1, float(x)) for x in item["gfx"]["uv_size"])
+    return (
+        max(1, int(total_size[0] / uv_width)),
+        max(1, int(total_size[1] / uv_height)),
+    )
 
 
 def _get_uv_image(
@@ -696,7 +896,7 @@ def align_uvs(
     margin = scn.smc_gaps + (0 if scn.smc_pixel_art else 2)
     border_margin = int(scn.smc_gaps / 2) + (0 if scn.smc_pixel_art else 1)
 
-    for item in data.values():
+    for mat, item in data.items():
         gfx_size = item["gfx"]["size"]
         gfx_height = gfx_size[1]
 
@@ -706,6 +906,20 @@ def align_uvs(
 
         x_offset = item["gfx"]["fit"]["x"] + border_margin
         y_offset = item["gfx"]["fit"]["y"] - border_margin
+
+        _debug(
+            "Material '{}': aligning {} UV coordinate(s), fit={}, gfx_size={}, uv_size={}, atlas_size={}, base_size={}, scale=({}, {})".format(
+                mat.name,
+                len(item["uv"]),
+                item["gfx"].get("fit"),
+                gfx_size,
+                item["gfx"].get("uv_size"),
+                atlas_size,
+                size,
+                scaled_width,
+                scaled_height,
+            )
+        )
 
         for uv in item["uv"]:
             reset_x = uv.x / uv_width * gfx_width_margin
@@ -1073,6 +1287,11 @@ def assign_comb_mats(scn: Scene, data: SMCObData, comb_mats: CombMats) -> None:
     for ob_n, item in data.items():
         ob = scn.objects[ob_n]
         ob_materials = ob.data.materials
+        _debug(
+            "Assigning combined materials on object '{}'. Source materials: [{}]".format(
+                ob.name, ", ".join(mat.name for mat in item)
+            )
+        )
         _assign_mats(item, comb_mats, ob_materials)
         _assign_mats_to_polys(item, comb_mats, ob, ob_materials)
 
@@ -1089,7 +1308,14 @@ def _assign_mats(
     """
     for idx in set(item.values()):
         if idx in comb_mats:
+            _debug(
+                "Appending combined material '{}' for layer {}".format(
+                    comb_mats[idx].name, idx
+                )
+            )
             ob_materials.append(comb_mats[idx])
+        else:
+            _debug("No combined material exists for layer {}".format(idx))
 
 
 def _assign_mats_to_polys(
@@ -1112,6 +1338,11 @@ def _assign_mats_to_polys(
 
         mat_name = comb_mats[item[ob_materials[idx]]].name
         mat_idx = ob_materials.find(mat_name)
+        _debug(
+            "Object '{}': assigning {} polygon(s) from source material '{}' to combined material '{}' at slot {}".format(
+                ob.name, len(polys), ob_materials[idx].name, mat_name, mat_idx
+            )
+        )
         for poly in polys:
             poly.material_index = mat_idx
 

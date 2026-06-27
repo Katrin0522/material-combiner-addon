@@ -32,6 +32,7 @@ _SCENE_PROPS = (
     "smc_save_path",
     "smc_packer_type",
     "smc_include_extra_textures",
+    "smc_debug_logging",
 )
 
 _MATERIAL_PROPS = (
@@ -248,6 +249,12 @@ def _register_scene_properties() -> None:
         name="Atlas PBR Maps",
         default=True,
         description="Generate separate atlases for metallic, roughness, specular, normal, and emission textures",
+    )
+
+    bpy.types.Scene.smc_debug_logging = BoolProperty(
+        name="Debug Logging",
+        default=False,
+        description="Print Material Combiner debug diagnostics to the Blender console",
     )
 
     bpy.types.Scene.smc_save_path = StringProperty(

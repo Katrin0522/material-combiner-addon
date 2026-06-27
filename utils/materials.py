@@ -23,6 +23,13 @@ LINEAR_FACTOR = 12.92
 GAMMA_FACTOR = 1.055
 GAMMA_OFFSET = 0.055
 DEFAULT_DIFFUSE = (255, 255, 255, 255)
+DEBUG_PREFIX = "[SMC DEBUG]"
+
+
+def _debug(message: str) -> None:
+    scene = getattr(bpy.context, "scene", None)
+    if scene and getattr(scene, "smc_debug_logging", False):
+        print(f"{DEBUG_PREFIX} {message}")
 
 # Shader node type mappings
 SHADER_NODE_TYPES = {
@@ -160,6 +167,11 @@ def get_shader_type(mat: bpy.types.Material) -> Optional[str]:  # noqa: PLR0911
         Types ending with 'Col' indicate color-only materials without textures.
     """
     if not mat.node_tree or not mat.node_tree.nodes:
+        _debug(
+            "Material '{}': no node tree/nodes, shader type cannot be detected".format(
+                mat.name if mat else "<missing material>"
+            )
+        )
         return None
 
     nodes = mat.node_tree.nodes
@@ -172,32 +184,74 @@ def get_shader_type(mat: bpy.types.Material) -> Optional[str]:  # noqa: PLR0911
             shader_node, shader_type = shader_info
             # Check for connected texture
             if _find_connected_image_node(shader_node, shader_type):
+                _debug(
+                    "Material '{}': shader '{}' detected from output connection with connected image".format(
+                        mat.name, shader_type
+                    )
+                )
                 return shader_type
+            _debug(
+                "Material '{}': shader '{}' detected from output connection, but no connected albedo image; treating as color-only".format(
+                    mat.name, shader_type
+                )
+            )
             return "{}Col".format(shader_type)
 
     # Try group node detection
     shader_type = _detect_group_shader(nodes)
     if shader_type:
+        _debug(
+            "Material '{}': shader '{}' detected from shader group".format(
+                mat.name, shader_type
+            )
+        )
         return shader_type
 
     # Try specific shader detection
     node_names = set(nodes.keys())
 
     if {MMD_SHADER_NODE} & node_names:
-        return "mmd" if {MMD_TEXTURE_NODE} & node_names else "mmdCol"
+        shader_type = "mmd" if {MMD_TEXTURE_NODE} & node_names else "mmdCol"
+        _debug(
+            "Material '{}': shader '{}' detected from MMD node names".format(
+                mat.name, shader_type
+            )
+        )
+        return shader_type
 
     if {MTOON_SHADER_NODE} & node_names:
-        return "mtoon" if {MTOON_TEXTURE_NODE} & node_names else "mtoonCol"
+        shader_type = "mtoon" if {MTOON_TEXTURE_NODE} & node_names else "mtoonCol"
+        _debug(
+            "Material '{}': shader '{}' detected from MToon node names".format(
+                mat.name, shader_type
+            )
+        )
+        return shader_type
 
     standard_shader_type = _detect_standard_shader(nodes)
     if standard_shader_type:
+        _debug(
+            "Material '{}': shader '{}' detected from Blender node types".format(
+                mat.name, standard_shader_type
+            )
+        )
         return standard_shader_type
 
     # Pattern-based detection as last resort
     for shader_type, required_nodes in SHADER_TYPES.items():
         if required_nodes <= node_names:
+            _debug(
+                "Material '{}': shader '{}' detected from fallback node-name pattern".format(
+                    mat.name, shader_type
+                )
+            )
             return shader_type
 
+    _debug(
+        "Material '{}': shader type not recognized. Nodes: {}".format(
+            mat.name, ", ".join(sorted(node_names))
+        )
+    )
     return None
 
 
@@ -216,9 +270,20 @@ def get_image_from_material(
         The albedo/diffuse image or None if no valid texture found.
     """
     if globs.is_blender_legacy:
-        return get_image(get_texture(mat))
+        image = get_image(get_texture(mat))
+        _debug(
+            "Material '{}': legacy image lookup {}".format(
+                mat.name, "found '{}'".format(image.name) if image else "found nothing"
+            )
+        )
+        return image
 
     if not mat.node_tree or not mat.node_tree.nodes:
+        _debug(
+            "Material '{}': no node tree/nodes, no image texture can be extracted".format(
+                mat.name
+            )
+        )
         return None
 
     node_tree = mat.node_tree
@@ -231,11 +296,34 @@ def get_image_from_material(
         lambda: _find_image_from_shader_type(mat),
     ]
 
-    for method in detection_methods:
+    for idx, method in enumerate(detection_methods, start=1):
         image = method()
         if image:
+            _debug(
+                "Material '{}': albedo image '{}' found by detection method #{}".format(
+                    mat.name, image.name, idx
+                )
+            )
             return image
 
+    image_nodes = [
+        node
+        for node in node_tree.nodes
+        if node.bl_idname == "ShaderNodeTexImage"
+    ]
+    _debug(
+        "Material '{}': no usable albedo image found. Image texture nodes: [{}]".format(
+            mat.name,
+            ", ".join(
+                "{}:{}{}".format(
+                    node.name,
+                    node.image.name if getattr(node, "image", None) else "<no image>",
+                    " connected" if _is_connected_to_output(node, node_tree) else " unconnected",
+                )
+                for node in image_nodes
+            ),
+        )
+    )
     return None
 
 
@@ -384,6 +472,18 @@ def sort_materials(
         diffuse = get_diffuse(mat)
         gfx_textures = get_gfx_textures(mat)
         gfx_textures_tuple = tuple(sorted(gfx_textures.items()))
+        shader_type = get_shader_type(mat)
+
+        _debug(
+            "Material '{}': grouping analysis shader={}, image={}, packed={}, diffuse={}, extra_maps={}".format(
+                mat.name,
+                shader_type,
+                image.name if image else None,
+                packed_file is not None,
+                diffuse,
+                sorted(gfx_textures.keys()),
+            )
+        )
 
         if packed_file:
             # Group by texture and optionally diffuse color
@@ -395,6 +495,11 @@ def sort_materials(
         else:
             # Group by color only
             key = (diffuse, gfx_textures_tuple)
+            _debug(
+                "Material '{}': no packed albedo texture; grouping by diffuse color and extra maps".format(
+                    mat.name
+                )
+            )
 
         mat_dict[key].append(mat)
 

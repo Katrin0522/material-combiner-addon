@@ -131,6 +131,7 @@ class MaterialCombinerPanel(bpy.types.Panel):
         self._add_gap_settings(box, scene)
         if globs.is_blender_modern:
             box.prop(scene, "smc_include_extra_textures", text="Atlas PBR Maps")
+        box.prop(scene, "smc_debug_logging", text="Debug Logging")
 
     @staticmethod
     def _add_size_properties(

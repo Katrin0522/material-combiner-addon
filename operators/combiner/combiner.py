@@ -35,6 +35,13 @@ from .combiner_ops import (
 )
 
 MAX_ATLAS_SIZE = 20000
+DEBUG_PREFIX = "[SMC DEBUG]"
+
+
+def _debug(message: str) -> None:
+    scene = getattr(bpy.context, "scene", None)
+    if scene and getattr(scene, "smc_debug_logging", False):
+        print(f"{DEBUG_PREFIX} {message}")
 
 
 class Combiner(bpy.types.Operator):
@@ -95,12 +102,34 @@ class Combiner(bpy.types.Operator):
             return self._return_with_message("ERROR", "No directory selected")
 
         scn.smc_save_path = self.directory
+        _debug(
+            "Starting pack with packer='{}', atlas size mode='{}', gaps={}, pixel_art={}".format(
+                scn.smc_packer_type,
+                scn.smc_size,
+                scn.smc_gaps,
+                scn.smc_pixel_art,
+            )
+        )
         self.structure = pack(
             get_size(scn, self.structure), scn.smc_packer_type
         )
+        for mat, item in self.structure.items():
+            _debug(
+                "Packer result material '{}': fit={}, size={}, uv_size={}".format(
+                    mat.name,
+                    item["gfx"].get("fit"),
+                    item["gfx"].get("size"),
+                    item["gfx"].get("uv_size"),
+                )
+            )
 
         size = get_atlas_size(self.structure)
         atlas_size = calculate_adjusted_size(scn, size)
+        _debug(
+            "Atlas calculated base_size={}, adjusted_size={}".format(
+                size, atlas_size
+            )
+        )
 
         if max(atlas_size, default=0) > MAX_ATLAS_SIZE:
             self.report(
@@ -112,8 +141,17 @@ class Combiner(bpy.types.Operator):
             return {"FINISHED"}
 
         atlases = get_atlas(scn, self.structure, atlas_size)
+        _debug("Generated atlas types: {}".format(sorted(atlases.keys())))
         align_uvs(scn, self.structure, atlas_size, size)
         comb_mats = get_comb_mats(scn, atlases, self.mats_uv)
+        _debug(
+            "Created combined materials: {}".format(
+                ", ".join(
+                    "layer {} -> {}".format(layer, mat.name)
+                    for layer, mat in sorted(comb_mats.items())
+                )
+            )
+        )
         assign_comb_mats(scn, self.data, comb_mats)
         clear_mats(scn, self.mats_uv)
         bpy.ops.smc.refresh_ob_data()
